@@ -335,7 +335,8 @@ func update_decal() -> void:
 			return
 	
 	reset_decal_arrays()
-	editor_decal_position[0] = Vector2(plugin.mouse_global_position.x, plugin.mouse_global_position.z)
+	var decal_global_position: Vector3 = plugin.get_decal_global_position()
+	editor_decal_position[0] = Vector2(decal_global_position.x, decal_global_position.z)
 	editor_decal_visible[0] = true
 	# Set region size, and modify region map for none background mode.
 	var r_map: PackedInt32Array = plugin.terrain.data.get_region_map()
@@ -343,14 +344,14 @@ func update_decal() -> void:
 		var r_size: float = float(plugin.terrain.get_region_size()) * plugin.terrain.get_vertex_spacing()
 		var map_size: int = plugin.terrain.data.REGION_MAP_SIZE
 		var half_r_size: float = r_size * 0.5
-		var pos: Vector2 = (Vector2(plugin.mouse_global_position.x, plugin.mouse_global_position.z) +
+		var pos: Vector2 = (Vector2(decal_global_position.x, decal_global_position.z) +
 			Vector2(half_r_size, half_r_size)).snappedf(r_size) - Vector2(half_r_size, half_r_size)
 		editor_brush_texture_rid = region_texture.get_rid()
 		editor_decal_position[0] = pos
 		editor_decal_size[0] = r_size
 		editor_decal_rotation[0] = 0.0
 		
-		var loc: Vector2i = plugin.terrain.data.get_region_location(plugin.mouse_global_position)
+		var loc: Vector2i = plugin.terrain.data.get_region_location(decal_global_position)
 		loc += Vector2i(map_size / 2, map_size / 2)
 		if !(loc.x < 0 or loc.x > map_size - 1 or loc.y < 0 or loc.y > map_size - 1):
 			var index: int = clampi(loc.y * map_size + loc.x, 0, map_size * map_size - 1)
