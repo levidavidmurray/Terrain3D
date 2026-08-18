@@ -160,10 +160,13 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 				_destroy_mmi_by_cell(region_loc, p_mesh_id, cell, lod);
 				LOG(EXTREME, "Destroyed old MMIs mesh ", p_mesh_id, " cell ", cell, ", LOD ", lod);
 			}
+			if (lod > ma->get_last_lod() || !ma->has_shadow_mesh(lod) || ma->get_cast_shadows() == SHADOWS_OFF || ma->get_cast_shadows() == SHADOWS_ONLY) {
+				_destroy_mmi_by_cell(region_loc, p_mesh_id, cell, Terrain3DMeshAsset::get_shadow_proxy_lod_id(lod));
+			}
 		}
 
 		// Clean Shadow MMIs
-		bool shadow_lod_disabled = (ma->get_shadow_impostor() == 0 ||
+		bool shadow_lod_disabled = (ma->uses_scene_lod_shadows() || ma->get_shadow_impostor() == 0 ||
 				ma->get_cast_shadows() == SHADOWS_OFF);
 		if (shadow_lod_disabled) {
 			_destroy_mmi_by_cell(region_loc, p_mesh_id, cell, Terrain3DMeshAsset::SHADOW_LOD_ID);
@@ -271,6 +274,56 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 			}
 		} // End for LOD loop
 
+		// Scene-authored SHADOWS_ONLY nodes are parallel shadow proxies. They use the
+		// same transforms and visibility range as their logical visible LOD, but have
+		// a distinct MultiMesh so their mesh never enters the visible LOD sequence.
+		if (ma->uses_scene_lod_shadows() && ma->get_cast_shadows() != SHADOWS_OFF && ma->get_cast_shadows() != SHADOWS_ONLY) {
+			for (int lod = 0; lod <= ma->get_last_lod(); lod++) {
+				Ref<Mesh> shadow_mesh = ma->get_shadow_mesh(lod);
+				if (shadow_mesh.is_null()) {
+					continue;
+				}
+				int shadow_key_id = Terrain3DMeshAsset::get_shadow_proxy_lod_id(lod);
+				Vector2i mesh_key(p_mesh_id, shadow_key_id);
+				CellMMIDict &cell_mmi_dict = mesh_mmi_dict[mesh_key];
+				RID &mmi = cell_mmi_dict[cell].first;
+				RID &mm = cell_mmi_dict[cell].second;
+				if (!mmi.is_valid()) {
+					mmi = RS->instance_create();
+					RS->instance_set_scenario(mmi, _terrain->get_world_3d()->get_scenario());
+				}
+				if (ma->is_highlighted()) {
+					RS->instance_geometry_set_material_override(mmi, ma->get_highlight_material().is_valid() ? ma->get_highlight_material()->get_rid() : RID());
+					RS->instance_geometry_set_material_overlay(mmi, RID());
+				} else {
+					RS->instance_geometry_set_material_override(mmi, ma->get_material_override().is_valid() ? ma->get_material_override()->get_rid() : RID());
+					RS->instance_geometry_set_material_overlay(mmi, ma->get_material_overlay().is_valid() ? ma->get_material_overlay()->get_rid() : RID());
+				}
+				RS->instance_geometry_set_cast_shadows_setting(mmi, SHADOWS_ONLY);
+				RS->instance_set_layer_mask(mmi, ma->get_visibility_layers());
+				_set_mmi_lod_ranges(mmi, ma, lod);
+				Transform3D t;
+				int region_size = p_region->get_region_size();
+				real_t vertex_spacing = _terrain->get_vertex_spacing();
+				t.origin.x = region_loc.x * region_size * vertex_spacing;
+				t.origin.z = region_loc.y * region_size * vertex_spacing;
+				RS->instance_set_transform(mmi, t);
+				if (modified || !mm.is_valid()) {
+					if (mm.is_valid()) {
+						RS->free_rid(mm);
+					}
+					mm = _create_multimesh(p_mesh_id, lod, xforms, colors, shadow_mesh);
+					if (!mm.is_valid()) {
+						LOG(ERROR, "Null shadow proxy MM for mesh ", p_mesh_id, " LOD ", lod);
+						continue;
+					}
+					RS->instance_set_base(mmi, mm);
+				} else {
+					RS->multimesh_set_mesh(mm, shadow_mesh->get_rid());
+				}
+			}
+		}
+
 		// Set all LOD mmi AABB to match LOD0 to ensure no gaps between transitions.
 		AABB mm_custom_aabb;
 		for (int lod = 0; lod <= ma->get_last_lod(); lod++) {
@@ -293,6 +346,18 @@ void Terrain3DInstancer::_update_mmi_by_region(const Terrain3DRegion *p_region, 
 			RID &mmi = cell_mmi_dict[cell].first;
 			if (mmi.is_valid()) {
 				RS->instance_set_custom_aabb(mmi, mm_custom_aabb);
+			}
+		}
+		for (int lod = 0; lod <= ma->get_last_lod(); lod++) {
+			Vector2i mesh_key(p_mesh_id, Terrain3DMeshAsset::get_shadow_proxy_lod_id(lod));
+			CellMMIDict &cell_mmi_dict = mesh_mmi_dict[mesh_key];
+			RID &mmi = cell_mmi_dict[cell].first;
+			RID &mm = cell_mmi_dict[cell].second;
+			if (mmi.is_valid()) {
+				RS->instance_set_custom_aabb(mmi, mm_custom_aabb);
+			}
+			if (mm.is_valid()) {
+				RS->multimesh_set_custom_aabb(mm, mm_custom_aabb);
 			}
 		}
 	}
@@ -416,7 +481,7 @@ void Terrain3DInstancer::_destroy_mmi_by_cell(const Vector2i &p_region_loc, cons
 	MeshMMIDict &mesh_mmi_dict = _mmi_rids[p_region_loc];
 	Ref<Terrain3DMeshAsset> ma = _terrain->get_assets()->get_mesh_asset(p_mesh_id);
 
-	for (int lod = Terrain3DMeshAsset::SHADOW_LOD_ID; lod < Terrain3DMeshAsset::MAX_LOD_COUNT; lod++) {
+	for (int lod = Terrain3DMeshAsset::get_shadow_proxy_lod_id(Terrain3DMeshAsset::MAX_LOD_COUNT - 1); lod < Terrain3DMeshAsset::MAX_LOD_COUNT; lod++) {
 		// Skip if not all lods, or not matching lod
 		if (p_lod != INT32_MAX && lod != p_lod) {
 			continue;
@@ -475,7 +540,7 @@ void Terrain3DInstancer::_backup_region(const Ref<Terrain3DRegion> &p_region) {
 	}
 }
 
-RID Terrain3DInstancer::_create_multimesh(const int p_mesh_id, const int p_lod, const TypedArray<Transform3D> &p_xforms, const PackedColorArray &p_colors) const {
+RID Terrain3DInstancer::_create_multimesh(const int p_mesh_id, const int p_lod, const TypedArray<Transform3D> &p_xforms, const PackedColorArray &p_colors, const Ref<Mesh> &p_mesh_override) const {
 	RID mm;
 	IS_INIT(mm);
 	if (p_xforms.size() == 0) {
@@ -486,7 +551,7 @@ RID Terrain3DInstancer::_create_multimesh(const int p_mesh_id, const int p_lod, 
 		LOG(ERROR, "No mesh id ", p_mesh_id, " found");
 		return mm;
 	}
-	Ref<Mesh> mesh = mesh_asset->get_mesh(p_lod);
+	Ref<Mesh> mesh = p_mesh_override.is_valid() ? p_mesh_override : mesh_asset->get_mesh(p_lod);
 	if (mesh.is_null()) {
 		LOG(ERROR, "No LOD ", p_lod, " for mesh id ", p_mesh_id, " found. Max: ", mesh_asset->get_lod_count());
 		return mm;

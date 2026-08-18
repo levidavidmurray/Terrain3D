@@ -101,6 +101,10 @@ void Terrain3DMeshAsset::_assign_generated_mesh() {
 	_packed_scene.unref();
 	_pending_meshes.clear();
 	_pending_meshes.push_back(_create_generated_mesh());
+	_pending_shadow_meshes.clear();
+	_pending_lod_shadow_modes.resize(1);
+	_pending_lod_shadow_modes[0] = SHADOWS_ON;
+	_pending_use_scene_lod_shadows = false;
 	_last_lod = 0;
 	_last_shadow_lod = 0;
 	_shadow_impostor = 0;
@@ -157,6 +161,12 @@ void Terrain3DMeshAsset::clear() {
 	_packed_scene.unref();
 	_meshes.clear();
 	_pending_meshes.clear();
+	_shadow_meshes.clear();
+	_pending_shadow_meshes.clear();
+	_lod_shadow_modes.clear();
+	_pending_lod_shadow_modes.clear();
+	_use_scene_lod_shadows = false;
+	_pending_use_scene_lod_shadows = false;
 	_generated_type = TYPE_NONE;
 	_generated_faces = 2;
 	_generated_size = V2(1.f);
@@ -244,6 +254,9 @@ void Terrain3DMeshAsset::set_instance_count(const uint32_t p_amount) {
 void Terrain3DMeshAsset::set_scene_file(const Ref<PackedScene> &p_scene_file) {
 	SET_IF_DIFF(_packed_scene, p_scene_file);
 	_pending_meshes.clear();
+	_pending_shadow_meshes.clear();
+	_pending_lod_shadow_modes.clear();
+	_pending_use_scene_lod_shadows = false;
 	if (_packed_scene.is_valid()) {
 		Node *node = _packed_scene->instantiate();
 		if (!node) {
@@ -288,8 +301,20 @@ void Terrain3DMeshAsset::set_scene_file(const Ref<PackedScene> &p_scene_file) {
 			LOG(ERROR, "No MeshInstance3D found in scene file");
 		}
 
-		// Now process the meshes
-		for (int i = 0, count = MIN(mesh_instances.size(), MAX_LOD_COUNT); i < count; i++) {
+		// Process scene nodes into logical visible LODs and optional per-LOD shadow proxies.
+		// A MeshInstance3D set to SHADOWS_ONLY is a proxy and never occupies a visible LOD slot.
+		TypedArray<Mesh> visible_meshes;
+		TypedArray<Mesh> shadow_meshes;
+		PackedInt32Array shadow_modes;
+		visible_meshes.resize(MAX_LOD_COUNT);
+		shadow_meshes.resize(MAX_LOD_COUNT);
+		shadow_modes.resize(MAX_LOD_COUNT);
+		for (int i = 0; i < MAX_LOD_COUNT; i++) {
+			shadow_modes[i] = SHADOWS_ON;
+		}
+		int next_unnamed_lod = 0;
+		int highest_visible_lod = -1;
+		for (int i = 0; i < mesh_instances.size(); i++) {
 			MeshInstance3D *mi = cast_to<MeshInstance3D>(mesh_instances[i]);
 			LOG(DEBUG, "Found mesh: ", mi->get_name());
 			String filename = _packed_scene->get_path().get_file().get_basename();
@@ -309,7 +334,45 @@ void Terrain3DMeshAsset::set_scene_file(const Ref<PackedScene> &p_scene_file) {
 				Ref<Material> mat = mi->get_active_material(j);
 				mesh->surface_set_material(j, mat);
 			}
-			_pending_meshes.push_back(mesh);
+			String node_name = mi->get_name();
+			int lod = next_unnamed_lod;
+			if (node_name.match("*LOD?")) {
+				lod = node_name.right(1).to_int();
+			} else {
+				next_unnamed_lod++;
+			}
+			if (lod < 0 || lod >= MAX_LOD_COUNT) {
+				LOG(WARN, "MeshInstance3D ", node_name, " has an out-of-range LOD index, skipping");
+				continue;
+			}
+			ShadowCasting mode = ShadowCasting(mi->get_cast_shadows_setting());
+			if (mode == SHADOWS_ONLY) {
+				Ref<Mesh> existing_shadow_mesh = shadow_meshes[lod];
+				if (existing_shadow_mesh.is_valid()) {
+					LOG(WARN, "Multiple shadow proxies found for LOD", lod, "; using ", node_name);
+				}
+				shadow_meshes[lod] = mesh;
+				_pending_use_scene_lod_shadows = true;
+			} else {
+				Ref<Mesh> existing_visible_mesh = visible_meshes[lod];
+				if (existing_visible_mesh.is_valid()) {
+					LOG(WARN, "Multiple visible meshes found for LOD", lod, "; using ", node_name);
+				}
+				visible_meshes[lod] = mesh;
+				shadow_modes[lod] = mode;
+				highest_visible_lod = MAX(highest_visible_lod, lod);
+				_pending_use_scene_lod_shadows |= mode != SHADOWS_ON;
+			}
+		}
+		for (int lod = 0; lod <= highest_visible_lod; lod++) {
+			Ref<Mesh> visible = visible_meshes[lod];
+			if (visible.is_null()) {
+				LOG(ERROR, "Missing visible MeshInstance3D for LOD", lod, "; LODs must be contiguous");
+				break;
+			}
+			_pending_meshes.push_back(visible);
+			_pending_shadow_meshes.push_back(shadow_meshes[lod]);
+			_pending_lod_shadow_modes.push_back(shadow_modes[lod]);
 		}
 		node->queue_free();
 	}
@@ -343,7 +406,12 @@ void Terrain3DMeshAsset::commit_meshes() {
 	LOG(INFO, _name, ": Committing ", _pending_meshes.size(), " pending meshes");
 	_meshes.clear();
 	_meshes = _pending_meshes;
+	_shadow_meshes = _pending_shadow_meshes;
+	_lod_shadow_modes = _pending_lod_shadow_modes;
+	_use_scene_lod_shadows = _pending_use_scene_lod_shadows;
 	_pending_meshes = TypedArray<Mesh>();
+	_pending_shadow_meshes = TypedArray<Mesh>();
+	_pending_lod_shadow_modes = PackedInt32Array();
 }
 
 void Terrain3DMeshAsset::set_generated_type(const GenType p_type) {
@@ -361,6 +429,27 @@ Ref<Mesh> Terrain3DMeshAsset::get_mesh(const int p_lod) const {
 		return _get_meshes()[p_lod];
 	}
 	return Ref<Mesh>();
+}
+
+Ref<Mesh> Terrain3DMeshAsset::get_shadow_mesh(const int p_lod) const {
+	const TypedArray<Mesh> &meshes = _pending_meshes.is_empty() ? _shadow_meshes : _pending_shadow_meshes;
+	if (p_lod >= 0 && p_lod < meshes.size()) {
+		return meshes[p_lod];
+	}
+	return Ref<Mesh>();
+}
+
+bool Terrain3DMeshAsset::has_shadow_mesh(const int p_lod) const {
+	return get_shadow_mesh(p_lod).is_valid();
+}
+
+bool Terrain3DMeshAsset::has_shadow_meshes() const {
+	for (int lod = 0; lod < get_lod_count(); lod++) {
+		if (has_shadow_mesh(lod)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 void Terrain3DMeshAsset::set_height_offset(const real_t p_offset) {
@@ -393,6 +482,12 @@ ShadowCasting Terrain3DMeshAsset::get_lod_cast_shadows(const int p_lod_id) const
 	// Return shadows only if set, ensuring shadow impostor and last lod are processed first
 	if (_cast_shadows == SHADOWS_ONLY) {
 		return _cast_shadows;
+	}
+	if (uses_scene_lod_shadows() && p_lod_id >= 0) {
+		const PackedInt32Array &modes = _pending_meshes.is_empty() ? _lod_shadow_modes : _pending_lod_shadow_modes;
+		if (p_lod_id < modes.size()) {
+			return ShadowCasting(modes[p_lod_id]);
+		}
 	}
 	// Set to shadows only if this lod is the shadow impostor, which is only ever set to shadows only
 	if (p_lod_id == SHADOW_LOD_ID) {

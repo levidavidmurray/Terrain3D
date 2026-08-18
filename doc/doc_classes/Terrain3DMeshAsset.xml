@@ -6,6 +6,7 @@
 		This class manages meshes used for instancing. There are two broad types of meshes it can host.
 		1. Generated Texture Card - this class will generate a QuadMesh. The typical use for this is to create a material in the override material, place a 2D grass texture in the `albedo texture` slot, and enable alpha scissor. This will generate low poly grass.
 		2. Scene File - you can provide your own mesh in a scene file, which is specifically a PackedScene (.tscn, .scn, .glb, .fbx, etc). You can override the material if desired. MultiMeshes only support one mesh object, so complex objects like tree trunks and leaves, or a door frame and door either need to be combined into one object with multiple materials, or placed by another method. The system will look for MeshInstance3D nodes in the file to use as Levels of Detail (LODs). Ideally they have suffixes like `LOD0`, `LOD1`. We support up to 10 LODs, but recommend no more than 4.
+		Scene LOD nodes retain their [code]cast_shadow[/code] setting. Multiple nodes may share an LOD suffix when one is set to [code]SHADOWS_ONLY[/code]; that node becomes a shadow proxy for the visible node at the same LOD and is never rendered visibly. For example, [code]TreeLOD1[/code] can use [code]OFF[/code] while [code]TreeShadowLOD1[/code] uses [code]SHADOWS_ONLY[/code].
 		[b]Read More:[/b]
 		- [b]Tutorial:[/b] [url=https://terrain3d.readthedocs.io/en/stable/docs/instancer.html]Foliage Instancing[/url]
 		- [b]Godot Reference:[/b] [url=https://docs.godotengine.org/en/stable/classes/class_multimesh.html]MultiMesh[/url], [url=https://docs.godotengine.org/en/stable/classes/class_meshinstance3d.html#class-meshinstance3d]MultiMeshInstance3D[/url]
@@ -75,7 +76,7 @@
 	</methods>
 	<members>
 		<member name="cast_shadows" type="int" setter="set_cast_shadows" getter="get_cast_shadows" enum="RenderingServer.ShadowCastingSetting" default="1">
-			Tells the renderer how to cast shadows from this mesh asset onto the terrain and other objects. This sets [code skip-lint]GeometryInstance3D.cast_shadow[/code] on all MultiMeshInstances used by this mesh.
+			Tells the renderer how to cast shadows from this mesh asset onto the terrain and other objects. [code]OFF[/code] disables all shadows. Scene files with per-LOD shadow settings otherwise retain those settings; scenes using only the default [code]ON[/code] continue to use the legacy asset-level LOD shadow controls.
 		</member>
 		<member name="density" type="float" setter="set_density" getter="get_density" default="0.0">
 			Density is used to set the approximate default spacing between instances based on the size of the mesh. When painting meshes on the terrain, mesh density is multiplied by brush strength.

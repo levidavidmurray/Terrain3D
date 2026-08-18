@@ -49,6 +49,8 @@ public:
 
 	static constexpr int MAX_LOD_COUNT = 10;
 	static constexpr int SHADOW_LOD_ID = -1; // ID used for the shadow lod in instancer
+	static constexpr int SHADOW_PROXY_LOD_ID_BASE = -2;
+	static constexpr int get_shadow_proxy_lod_id(const int p_lod) { return SHADOW_PROXY_LOD_ID_BASE - p_lod; }
 
 private:
 	// Saved data
@@ -73,6 +75,12 @@ private:
 	Ref<Material> _highlight_mat;
 	TypedArray<Mesh> _meshes;
 	TypedArray<Mesh> _pending_meshes; // Queue to avoid warnings from RS on mesh swap
+	TypedArray<Mesh> _shadow_meshes;
+	TypedArray<Mesh> _pending_shadow_meshes;
+	PackedInt32Array _lod_shadow_modes;
+	PackedInt32Array _pending_lod_shadow_modes;
+	bool _use_scene_lod_shadows = false;
+	bool _pending_use_scene_lod_shadows = false;
 	uint32_t _instance_count = 0;
 
 	void _clear_lod_ranges();
@@ -112,6 +120,10 @@ public:
 	void set_generated_type(const GenType p_type);
 	GenType get_generated_type() const { return _generated_type; }
 	Ref<Mesh> get_mesh(const int p_lod = 0) const;
+	Ref<Mesh> get_shadow_mesh(const int p_lod) const;
+	bool has_shadow_mesh(const int p_lod) const;
+	bool has_shadow_meshes() const;
+	bool uses_scene_lod_shadows() const { return _pending_meshes.is_empty() ? _use_scene_lod_shadows : _pending_use_scene_lod_shadows; }
 	void set_thumbnail(Ref<Texture2D> p_tex) { _thumbnail = p_tex; }
 	void set_height_offset(const real_t p_offset);
 	real_t get_height_offset() const { return _height_offset; }
