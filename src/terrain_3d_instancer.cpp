@@ -1354,6 +1354,105 @@ void Terrain3DInstancer::swap_ids(const int p_src_id, const int p_dst_id) {
 	}
 }
 
+bool Terrain3DInstancer::update_cell_colors(const int p_mesh_id, const Vector2i &p_region_loc, const Vector2i &p_cell,
+		const PackedColorArray &p_colors, const PackedInt32Array &p_indices) {
+	IS_DATA_INIT(false);
+	if (p_mesh_id < 0 || p_mesh_id >= Terrain3DAssets::MAX_MESHES) {
+		LOG(ERROR, "Mesh ID ", p_mesh_id, " is out of range");
+		return false;
+	}
+	Ref<Terrain3DRegion> region = _terrain->get_data()->get_region(p_region_loc);
+	if (region.is_null()) {
+		LOG(ERROR, "No region found at ", p_region_loc);
+		return false;
+	}
+	Dictionary instances = region->get_instances();
+	if (!instances.has(p_mesh_id)) {
+		LOG(ERROR, "Region ", p_region_loc, " has no instances for mesh ID ", p_mesh_id);
+		return false;
+	}
+	Dictionary cells = instances[p_mesh_id];
+	if (!cells.has(p_cell)) {
+		LOG(ERROR, "Mesh ID ", p_mesh_id, " has no instance cell at ", p_cell, " in region ", p_region_loc);
+		return false;
+	}
+	Array triple = cells[p_cell];
+	if (triple.size() < 3) {
+		LOG(ERROR, "Invalid instance data for mesh ID ", p_mesh_id, " at cell ", p_cell);
+		return false;
+	}
+	TypedArray<Transform3D> xforms = triple[0];
+	PackedColorArray stored_colors = triple[1];
+	const bool sparse = !p_indices.is_empty();
+	if ((!sparse && p_colors.size() != xforms.size()) || (sparse && p_colors.size() != p_indices.size())) {
+		LOG(ERROR, "Expected ", sparse ? p_indices.size() : xforms.size(), " colors, received ", p_colors.size());
+		return false;
+	}
+	if (stored_colors.size() != xforms.size()) {
+		PackedColorArray normalized_colors;
+		normalized_colors.resize(xforms.size());
+		for (int i = 0; i < xforms.size(); i++) {
+			normalized_colors[i] = i < stored_colors.size() ? stored_colors[i] : COLOR_WHITE;
+		}
+		stored_colors = normalized_colors;
+	}
+	if (sparse) {
+		for (int i = 0; i < p_indices.size(); i++) {
+			int index = p_indices[i];
+			if (index < 0 || index >= xforms.size()) {
+				LOG(ERROR, "Instance index ", index, " is out of range for cell containing ", xforms.size(), " instances");
+				return false;
+			}
+			stored_colors[index] = p_colors[i];
+		}
+	} else {
+		stored_colors = p_colors;
+	}
+
+	// Keep the region data authoritative so a later MMI rebuild retains these colors.
+	triple[1] = stored_colors;
+	cells[p_cell] = triple;
+	instances[p_mesh_id] = cells;
+	region->set_instances(instances);
+	region->set_modified(true);
+
+	// Every MMI for a cell uses the same instance ordering, so update all visible
+	// LODs and shadow variants directly without rebuilding transforms or RIDs.
+	auto region_it = _mmi_rids.find(p_region_loc);
+	if (region_it == _mmi_rids.end()) {
+		return true;
+	}
+	for (auto &[mesh_key, cell_mmi_dict] : region_it->second) {
+		// The legacy shadow impostor entry aliases one of the visible LOD MultiMeshes.
+		if (mesh_key.x != p_mesh_id || mesh_key.y == Terrain3DMeshAsset::SHADOW_LOD_ID) {
+			continue;
+		}
+		auto cell_it = cell_mmi_dict.find(p_cell);
+		if (cell_it == cell_mmi_dict.end()) {
+			continue;
+		}
+		RID mm = cell_it->second.second;
+		if (!mm.is_valid()) {
+			continue;
+		}
+		int instance_count = RS->multimesh_get_instance_count(mm);
+		if (instance_count != xforms.size()) {
+			LOG(WARN, "Skipping stale MMI color update: data has ", xforms.size(), " instances, MMI has ", instance_count);
+			continue;
+		}
+		if (sparse) {
+			for (int i = 0; i < p_indices.size(); i++) {
+				RS->multimesh_instance_set_color(mm, p_indices[i], p_colors[i]);
+			}
+		} else {
+			for (int i = 0; i < p_colors.size(); i++) {
+				RS->multimesh_instance_set_color(mm, i, p_colors[i]);
+			}
+		}
+	}
+	return true;
+}
+
 // Defaults to update all regions, all meshes
 // If rebuild is true, will destroy all MMIs, then build everything
 // If region_loc == V2I_MAX, will do all regions for meshes specified
@@ -1425,6 +1524,7 @@ void Terrain3DInstancer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("append_region", "region", "mesh_id", "transforms", "colors", "update"), &Terrain3DInstancer::append_region, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("update_transforms", "aabb"), &Terrain3DInstancer::update_transforms);
 	ClassDB::bind_method(D_METHOD("get_closest_mesh_id", "global_position"), &Terrain3DInstancer::get_closest_mesh_id);
+	ClassDB::bind_method(D_METHOD("update_cell_colors", "mesh_id", "region_location", "cell", "colors", "indices"), &Terrain3DInstancer::update_cell_colors, DEFVAL(PackedInt32Array()));
 	ClassDB::bind_method(D_METHOD("update_mmis", "mesh_id", "region_location", "rebuild_all"), &Terrain3DInstancer::update_mmis, DEFVAL(-1), DEFVAL(V2I_MAX), DEFVAL(false));
 	ClassDB::bind_method(D_METHOD("swap_ids", "src_id", "dest_id"), &Terrain3DInstancer::swap_ids);
 

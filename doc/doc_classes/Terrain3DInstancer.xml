@@ -154,6 +154,19 @@
 				Swaps the ID of two meshes without changing the mesh instances on the ground.
 			</description>
 		</method>
+		<method name="update_cell_colors">
+			<return type="bool" />
+			<param index="0" name="mesh_id" type="int" />
+			<param index="1" name="region_location" type="Vector2i" />
+			<param index="2" name="cell" type="Vector2i" />
+			<param index="3" name="colors" type="PackedColorArray" />
+			<param index="4" name="indices" type="PackedInt32Array" default="PackedInt32Array()" />
+			<description>
+				Updates instance colors for one 32x32m cell without rebuilding its MultiMeshes. With an empty [param indices] array, [param colors] must contain one color for every instance in the cell. Otherwise, [param colors] and [param indices] must have equal lengths and only those instance indices are changed.
+				The stored region data and every existing visible LOD and shadow proxy are updated immediately. Do not set the cell's modified flag or call [method update_mmis] after using this method.
+				Returns [code]false[/code] if the region, mesh, cell, array lengths, or an instance index is invalid.
+			</description>
+		</method>
 		<method name="update_mmis">
 			<return type="void" />
 			<param index="0" name="mesh_id" type="int" default="-1" />

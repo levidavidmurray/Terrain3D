@@ -92,6 +92,8 @@ public:
 	void update_transforms(const AABB &p_aabb);
 	int get_closest_mesh_id(const Vector3 &p_global_position) const;
 	void copy_paste_dfr(const Terrain3DRegion *p_src_region, const Rect2i &p_src_rect, const Terrain3DRegion *p_dst_region);
+	bool update_cell_colors(const int p_mesh_id, const Vector2i &p_region_loc, const Vector2i &p_cell,
+			const PackedColorArray &p_colors, const PackedInt32Array &p_indices = PackedInt32Array());
 
 	void swap_ids(const int p_src_id, const int p_dst_id);
 	void update_mmis(const int p_mesh_id = -1, const Vector2i &p_region_loc = V2I_MAX, const bool p_rebuild = false);
